@@ -1,0 +1,102 @@
+version: "3.9"
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: wl_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    volumes:
+      - redis_data:/data
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: wl_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: water_level
+      POSTGRES_USER: wl_user
+      POSTGRES_PASSWORD: wl_pass
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wl_user -d water_level"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+
+  app:
+    build:
+      context: ./services/app
+      dockerfile: Dockerfile
+    container_name: wl_app
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://wl_user:wl_pass@postgres:5432/water_level
+      REDIS_URL: redis://redis:6379/0
+      FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID}
+      SCRAPE_CRON: "*/15 * * * *"
+      TZ: Europe/Moscow
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    command: ["python", "-m", "app.main"]
+
+  worker_scrape:
+    build:
+      context: ./services/worker-scrape
+      dockerfile: Dockerfile
+    container_name: wl_worker_scrape
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://wl_user:wl_pass@postgres:5432/water_level
+      REDIS_URL: redis://redis:6379/0
+      FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY}
+      TZ: Europe/Moscow
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    command: ["python", "-m", "worker_scrape.main"]
+
+  notifier_telegram:
+    build:
+      context: ./services/notifier-telegram
+      dockerfile: Dockerfile
+    container_name: wl_notifier_telegram
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://wl_user:wl_pass@postgres:5432/water_level
+      REDIS_URL: redis://redis:6379/0
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID}
+      TZ: Europe/Moscow
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    command: ["python", "-m", "notifier.main"]
+
+volumes:
+  pg_data:
+  redis_data:
